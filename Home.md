@@ -1,5 +1,9 @@
 Welcome to the recsys wiki!
 
+# 项目背景
+本项目（recsys）希望以一个具体的 Kaggle 比赛为切入点，让大家可以动手进行深度学习模型的训练、调优，并通过不断优化模型的形式理解深度模型做推荐项目的基本原理。
+
+# 比赛信息
 > 比赛链接 https://www.kaggle.com/c/avazu-ctr-prediction/data
 
 这是一个典型的点击率预测（Click-Through Rate, CTR）任务，数据结构和字段设计也比较常见。
