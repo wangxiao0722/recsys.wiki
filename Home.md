@@ -102,3 +102,292 @@ Logloss 的另一个好处是，不只是看模型猜对没有，更要看模型
 
 可以看到，前三名的 `logloss` < 0.4 ，后面我们就要一步一步通过 python + pytorch 训练深度神经网络模型，持续优化改进，拿到前三名的同样的 loss 分数。 
 
+# 4. 数据处理
+## 4.1 Pandas
+刚刚是通过命令行形式看的训练数据格式，实际上要将训练数据送给深度学习的模型，需要把数据加载到内存中，并转换成特定的格式。
+
+在加工转换的过程中，需要方便的读入 `csv` 文件，做展示和转换等操作，数据处理部分有很多开源的 python 库可以使用，这里我们首选 `pandas` 包，可以快速处理 `csv` 文件为 `DataFrame` 格式。
+
+关于 Pandas 的详细使用可以参考官方网站或其它教程自行学习。
+
+比如我们可以很方便的使用 pandas 读入训练文件，并取 10 行数据出来打印：
+
+conda 环境下启动 ipython 执行：
+```
+In [1]: import pandas as pd
+   ...: if __name__ == "__main__":
+   ...:     train = pd.read_csv("data/train.csv").sample(10)
+   ...:     print(train)
+   ...:
+
+                    id  click      hour    C1  banner_pos   site_id site_domain site_category    app_id  ... device_conn_type    C14  C15  C16   C17  C18   C19     C20  C21
+20195746  1.218851e+19      0  14102602  1005           0  85f751fd    c4e18dd6      50e219e0  febd1138  ...                0  21611  320   50  2480    3   297  100111   61
+25620898  1.673201e+18      0  14102713  1005           0  1fbe01fe    f3845767      28905ebd  ecad2386  ...                0  20108  320   50  2299    2  1327      -1   52
+15664708  1.072313e+19      0  14102415  1005           0  1fbe01fe    f3845767      28905ebd  ecad2386  ...                0  15703  320   50  1722    0    35      -1   79
+4437710   1.402993e+19      0  14102203  1005           0  85f751fd    c4e18dd6      50e219e0  51cedd4e  ...                0  21611  320   50  2480    3   297  100111   61
+31516121  3.843940e+18      1  14102818  1005           0  5b08c53b    7687a86e      3e814130  ecad2386  ...                0  17654  300  250  1994    2    39      -1   33
+25520032  6.933592e+18      0  14102712  1005           0  85f751fd    c4e18dd6      50e219e0  98fed791  ...                0  20277  320   50  2281    3    47  100182   42
+14599623  8.921452e+16      0  14102408  1005           0  85f751fd    c4e18dd6      50e219e0  f0d41ff1  ...                2  16841  320   50  1884    1    43  100057   71
+10941519  4.810632e+18      0  14102308  1005           0  5bcf81a2    9d54950b      f028772b  ecad2386  ...                0  20993  320   50  2369    0   809  100111   46
+19881293  1.336520e+17      0  14102522  1005           0  85f751fd    c4e18dd6      50e219e0  98fed791  ...                0  19743  320   50  2264    3   427  100000   61
+3161065   1.175591e+19      0  14102116  1010           1  85f751fd    c4e18dd6      50e219e0  495d447f  ...                3  16011  320   50  1769    0   673      -1  101
+
+[10 rows x 24 columns]
+```
+此时 `train` 对象即为 `pandas` 的 `DataFrame` 格式，可以看到输出的结果非常清晰有格式，最后还展示了一共有 10 行数据和 24 列（特征）。
+
+我们甚至可以挑选取用部分特征，抛弃其它特征：
+```
+In [4]: train[['id','click','device_id']]
+Out[4]:
+                    id  click device_id
+20195746  1.218851e+19      0  a99f214a
+25620898  1.673201e+18      0  a99f214a
+15664708  1.072313e+19      0  a99f214a
+4437710   1.402993e+19      0  a99f214a
+31516121  3.843940e+18      1  a99f214a
+25520032  6.933592e+18      0  a99f214a
+14599623  8.921452e+16      0  a99f214a
+10941519  4.810632e+18      0  a99f214a
+19881293  1.336520e+17      0  a99f214a
+3161065   1.175591e+19      0  c80556f4
+```
+## 4.2 准备训练数据
+深度学习的输入特征数据集合和 Label 数据结合通常称之为 `x_train` 和 `y_train`，且一般为 `ndarray` 结构，通过上面的例子我们知道可以通过 Pandas 包的数据结构快速挑选几列数据，这样我们可以通过快速取 `click` 字段，然后通过调用 `values` 转换成 `numpy` 的 `ndarray` 格式，拿到 `y_train`。
+```python
+In [5]: y_train = train['click'].values
+   ...: print(y_train)
+[0 0 0 0 1 0 0 0 0 0]
+```
+那么 `x_train` 该如何得到呢？是否可以类似 `y_train` 一样直接调用 `.values` 即可？答案肯定是不行的，原因：
+
+1. `values` 接口只能适用于特征里全部都是数字的特征，对于字符串类的 ID 类特征无法处理。
+2. 部分特征为空值，需要做初始化操作，填充为均值或者置 0 等。
+
+下面我们来一项一项解决。
+
+### 4.2.1 稀疏特征处理
+稀疏特征的处理方式一般有 2 种：1、One-Hot 编码模式，2、EmbeddingTable 模式（工业界常用）。本文使用 EmbeddingTable 模式，One-Hot 编码模式只作为介绍，可跳过。
+#### One-Hot 编码
+最常见的处理 ID 类特征的方式就是 `One-Hot` 编码模式。
+
+假设我们有一个“最喜欢的水果”的特征，它有三个可能的取值：`苹果`、`香蕉`、`橙子`。
+
+按照 One-Hot 编码的规则，我们首先确定总共有 3 个类别。于是，我们用一个长度为 3 的向量来表示它们。
+- 苹果 的 One-Hot 编码是：`[1, 0, 0]` （向量的第1位是1，代表它是苹果）
+- 香蕉 的 One-Hot 编码是：`[0, 1, 0]` （向量的第2位是1，代表它是香蕉）
+- 橙子 的 One-Hot 编码是：`[0, 0, 1]` （向量的第3位是1，代表它是橙子）
+
+“One-Hot”这个名字非常形象——在任何一个编码中，永远只有 一个（One） 位置是 “热”的（Hot，即 1）。
+
+为了简化下数据，我们先忽略数值类特征，仅使用字符串类型的 ID 类特征。
+```
+features = ['device_id', 'site_id', 'app_id']
+train = train[features].copy()
+```
+这样训练样本里就只有 3 个特征了：用户设备 ID、网站 ID 和 App ID。
+
+然后我们借助`sklearn`包，引入`OneHotEncoder`类，该类就是封装好的快速转化 One-Hot 编码的类，我们用一个简单例子来理解下：
+
+```
+from sklearn.preprocessing import OneHotEncoder
+import numpy as np
+data = np.array([['Red'], ['Blue'], ['Green'], ['Blue']])
+encoder = OneHotEncoder(sparse_output=False)  # 默认返回稀疏矩阵，False返回密集数组
+encoded = encoder.fit_transform(data)
+print(encoded)
+```
+
+输出
+
+```
+array([[0., 0., 1.],  # Red
+       [1., 0., 0.],  # Blue
+       [0., 1., 0.],  # Green
+       [1., 0., 0.]]) # Blue
+
+```
+
+继续我们的代码，这里增加一个参数，`handle_unknown='ignore'`，这是为了简单起见，当测试数据中出现训练时未见过的新类别时，自动将该样本的所有对应独热编码位设为 0，而不会报错。
+
+```
+onehot_encoder = preprocessing.OneHotEncoder(handle_unknown='ignore')
+onehot = onehot_encoder.fit_transform(train).toarray()
+```
+可以打印一下看看：
+```bash
+In [20]: onehot = onehot_encoder.fit_transform(train).toarray()
+
+In [21]: onehot
+Out[21]:
+array([[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 1.],
+       [1., 0., 1., 0., 0., 0., 0., 0., 0., 1., 0., 0.],
+       [1., 0., 1., 0., 0., 0., 0., 0., 0., 1., 0., 0.],
+       [1., 0., 0., 0., 0., 1., 0., 1., 0., 0., 0., 0.],
+       [1., 0., 0., 1., 0., 0., 0., 0., 0., 1., 0., 0.],
+       [1., 0., 0., 0., 0., 1., 0., 0., 1., 0., 0., 0.],
+       [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+       [1., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0.],
+       [1., 0., 0., 0., 0., 1., 0., 0., 1., 0., 0., 0.],
+       [0., 1., 0., 0., 0., 1., 1., 0., 0., 0., 0., 0.]])
+```
+可以看到，因为我们手动挑选了 `features = ['device_id', 'site_id', 'app_id']` 三个特征， 一共有 10 行数据，onehot 编码自动帮我们生成了他们的位置信息，也就是说每一行只有 3 列是非 0 的，其它都是 0。
+#### 优化内存占用
+之前的数据处理和读入过程均没有刻意优化内存占用，事实上不同的数据存取和处理方案对内存的占用的差别是非常大的，比如刚刚的例子看，大量的 0 元素占据了非常多的内存。
+
+当然这是因为我们把 one-hot 的默认的 sparse 存储转成了 `numpy` 的 `ndarray` 格式。
+
+##### 内存数据评估
+首先我们需要一个函数来评估不同数据结构和对象使用的内存情况。
+```
+def print_memory_usage_gb(obj, obj_name="object"):
+    mem_bytes = None
+    if isinstance(obj, pd.DataFrame) or isinstance(obj, pd.Series):
+        mem_bytes = obj.memory_usage(deep=True).sum()
+    elif issparse(obj):
+        mem_bytes = obj.data.nbytes + obj.indptr.nbytes + obj.indices.nbytes
+    elif isinstance(obj, np.ndarray):
+        mem_bytes = obj.nbytes
+    else:
+        mem_bytes = asizeof.asizeof(obj)
+    mem_gb = mem_bytes / (1024 ** 3)
+    print(f"{obj_name} Mem used: {mem_gb:.4f} GB")
+    return mem_gb
+```
+我们使用这个函数评估下之前读入数据的内存大小，这里笔者直接 sample 了 10 万的训练数据为例：
+```
+object Mem used: 14.7447 GB
+```
+10 万训练数据就占 14G 内存！无法在常规笔记本上一次性加载这么多训练数据。
+
+而如果我们不转换成 ndarray，保留 onehot_encoder 的稀疏存储呢？
+```
+train = onehot_encoder.fit_transform(train) # not use toarray()
+print_memory_usage_gb(train)
+```
+输出
+```
+object Mem used: 0.0037 GB
+```
+大小差几千倍，即便我们全部读入训练数据，也不占多少内存：
+```python
+In [21]: from scipy.sparse import issparse
+In [22]: def print_memory_usage_gb(obj, obj_name="object"):
+    ...:     mem_bytes = None
+    ...:     if isinstance(obj, pd.DataFrame) or isinstance(obj, pd.Series):
+    ...:         mem_bytes = obj.memory_usage(deep=True).sum()
+    ...:     elif issparse(obj):
+    ...:         mem_bytes = obj.data.nbytes + obj.indptr.nbytes + obj.indices.nbytes
+    ...:     elif isinstance(obj, np.ndarray):
+    ...:         mem_bytes = obj.nbytes
+    ...:     else:
+    ...:         mem_bytes = asizeof.asizeof(obj)
+    ...:     mem_gb = mem_bytes / (1024 ** 3)
+    ...:     print(f"{obj_name} Mem used: {mem_gb:.4f} GB")
+    ...:     return mem_gb
+    ...:
+
+In [23]:
+
+In [23]: train = pd.read_csv(
+    ...:         "data/train.csv",
+    ...:         usecols=['device_id', 'site_id', 'app_id', 'click']
+    ...:     )
+
+In [24]: train = onehot_encoder.fit_transform(train) # not use toarray()
+
+In [25]: print_memory_usage_gb(train)
+```
+输出
+```
+object Mem used: 1.9579 GB
+```
+##### 优化读入数据
+刚刚的例子展示了稀疏矩阵和稠密矩阵内存占用大小的差别，以及如何输出内存占用，现在我们一步一步来重头优化数据。我们是从 csv 文件读入，处理成 Pandas 的 DataFrame 结构，这里可以做几点优化：
+
+1. 只读入指定几列，把不需要的特征在读入的时候就丢掉。
+2. 指定数据类型，明确指定每列的数据类型，避免 Pandas 自动用默认的 `int64`、`float64` 或 `object`，比如整数列如果数值范围小，可以用 `int8`、`int16`，浮点数可以用 `float32`，字符串类别列可以先用 `category` 类型，节省大量内存。
+
+改造前函数:
+
+```
+train = pd.read_csv("data/train.csv")
+print_memory_usage_gb(train)
+```
+输出
+```
+object Mem used: 26.5449 GB
+```
+改造后函数:
+```
+dtype_dict = {
+    'device_id': 'category',
+    'site_id': 'category',
+    'app_id': 'category',
+    'click': 'int8',
+}
+train = pd.read_csv("train_sample.csv", dtype=dtype_dict,usecols=['device_id', 'site_id', 'app_id', 'click'])
+print_memory_usage_gb(train)
+```
+输出
+```
+object Mem used: 0.5657 GB
+```
+优化了 52 倍内存占用，读入全部数据后是 0.5 GB，完全可接受。
+
+#### Embedding Table
+工业界还有更节省内存的方式，叫做 Embedding Table。
+
+Embedding Table 的设计核心是：把超大规模稀疏 ID 特征映射为低维稠密向量，高效查表、可学习、是现代推荐系统/CTR/NLP等场景不可或缺的基础设施。
+
+最基本的核心思想是将某个稀疏特征如 （ID = XXX），映射成一个编号（如编号 10），然后根据编号 10 ，用一组参数表达这个 ID 的信息（常见比如 32 维的向量），当然也可以设置 1 维，这样就等于之前的实现一样，只不过是通过查 table 的方式拿到这个参数信息。
+
+`sklearn` 的 `OrdinalEncoder` 实现了 Embedding Table 的基础处理逻辑，我们先看一下例子代码：
+```
+import pandas as pd
+from sklearn.preprocessing import OrdinalEncoder
+df = pd.DataFrame({
+    'color': ['red', 'green', 'blue', 'green', 'red', 'blue'],
+    'city': ['Beijing', 'Shanghai', 'Beijing', 'Guangzhou', 'Shanghai', 'Beijing']
+})
+encoder = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
+
+encoder.fit_transform(df)
+
+```
+输出
+```
+array([[2., 0.],
+       [1., 2.],
+       [0., 0.],
+       [1., 1.],
+       [2., 2.],
+       [0., 0.]])
+```
+- 对于每一列，OrdinalEncoder 会找到所有出现过的唯一值，并按出现顺序（或字母顺序）分配编号（从0开始）。
+- 比如：
+  - `color` 列的唯一值：`['blue', 'green', 'red']`，编码分别为 0, 1, 2
+  - `city` 列的唯一值：`['Beijing', 'Guangzhou', 'Shanghai']`，编码分别为 0, 1, 2
+```
+   color      city
+0    red   Beijing      → [2, 0]
+1  green  Shanghai      → [1, 2]
+2   blue   Beijing      → [0, 0]
+3  green  Guangzhou     → [1, 1]
+4    red  Shanghai      → [2, 2]
+5   blue   Beijing      → [0, 0]
+
+```
+然后，如果默认情况下，用 `.transform()` 遇到新类别（没见过的 ID）会报错。可以通过设置 unk 处理方式来统一将 unk 值指定为 -1：
+```
+encoder = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
+```
+
+这样节省内存吗？
+
+当然！OrdinalEncoder 的原理只是把每个类别值映射为一个整数编号（如 0, 1, 2, ...）
+- 它内部只存储每个特征所有唯一类别值的列表，比如 `['A', 'B', 'C', ...]`。
+- 这样做的内存消耗非常小（只和类别数量有关），比如1万个类别也只是存1万个字符串而已。
+- 即便1个特征有 100 万种 ID，`OrdinalEncoder` 只存这 100万个字符串（或数字），大概几十MB内存。
+
+我们改造下代码：
