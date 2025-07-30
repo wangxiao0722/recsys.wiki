@@ -391,3 +391,14 @@ encoder = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
 - 即便1个特征有 100 万种 ID，`OrdinalEncoder` 只存这 100万个字符串（或数字），大概几十MB内存。
 
 我们改造下代码：
+```
+encoder = OrdinalEncoder(
+        handle_unknown="use_encoded_value", unknown_value=-1)
+train=encoder.fit_transform(train)
+print_memory_usage_gb(train_df)
+```
+输出
+```
+object Mem used: 1.2049 GB
+```
+1.2G 内存，相比稀疏矩阵的模式还是大一些，但也可以使用。
