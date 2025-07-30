@@ -41,10 +41,14 @@
 # 3. 题目数据
 题目给出了训练集和测试集数据，我们直接下载到项目目录里。
 
-训练集：train.csv
+解压缩后是三个文件：`train`、`test`、`sampleSubmission`，均为 csv 格式，为了方便我把文件末尾加了 `.csv`。
 
-测试集：test.csv
-
+然后把三个文件挪到项目的 `data` 目录下：
+```
+data/train.csv
+data/test.csv
+data/sampleSubmission.csv
+```
 训练集大小为 5.9G，测试集大小为 673M
 
 ## 3.1 训练集数据格式
