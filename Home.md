@@ -65,7 +65,7 @@ id,click,hour,C1,banner_pos,site_id,site_domain,site_category,app_id,app_domain,
 ## 3.2 提交数据格式
 提交的数据只需要包含两列，`id` 列和点击概率。这里官方给出了一个例子，同样 `head` 命令看一下：
 ```bash
-head -n 3 sampleSubmission
+head -n 3 sampleSubmission.csv
 ```
 ```
 id,click
