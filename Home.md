@@ -98,7 +98,7 @@ Logloss 的另一个好处是，不只是看模型猜对没有，更要看模型
 **结论：** 模型 A 的 Log Loss (0.105) 远低于模型 B (0.511)，因此 **模型 A 完胜！** 这完全符合我们的直觉。
 ## 3.4 排名系统
 我们看一下 Kaggle 上排名前三的 Team 的得分情况：
-<img width="1291" height="323" alt="截屏2025-07-30 14 14 08" src="https://github.com/user-attachments/assets/e50806d7-7462-4beb-b209-8dbf8b28bed0" />
+<img alt="截屏2025-07-30 14 14 08" src="https://github.com/user-attachments/assets/e50806d7-7462-4beb-b209-8dbf8b28bed0" />
 
 可以看到，前三名的 `logloss` < 0.4 ，后面我们就要一步一步通过 python + pytorch 训练深度神经网络模型，持续优化改进，拿到前三名的同样的 loss 分数。 
 
