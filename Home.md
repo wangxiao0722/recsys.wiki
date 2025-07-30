@@ -391,14 +391,141 @@ encoder = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
 - 即便1个特征有 100 万种 ID，`OrdinalEncoder` 只存这 100万个字符串（或数字），大概几十MB内存。
 
 我们改造下代码：
+```python
+In [48]: dtype_map = {
+    ...:         'id': str,
+    ...:         'device_id': 'category',
+    ...:         'site_id': 'category',
+    ...:         'app_id': 'category',
+    ...:         'click': 'int8',
+    ...:     }
+
+In [49]: train = pd.read_csv(
+    ...:         "data/train.csv",
+    ...:         dtype=dtype_map,
+    ...:         usecols=['device_id', 'site_id', 'app_id', 'click']
+    ...:     )
+
+In [50]: cat_features = ['device_id', 'site_id', 'app_id']
+    ...:
+    ...: train_df = train[cat_features].copy()
+
+In [51]: print_memory_usage_gb(train_df)
+object Mem used: 0.5657 GB
+Out[51]: 0.5656580403447151
+
+In [52]: encoder = OrdinalEncoder(
+    ...:         handle_unknown="use_encoded_value", unknown_value=-1)
+
+In [54]: train_df[cat_features] = encoder.fit_transform(
+    ...:         train_df[cat_features].astype(str))
+
+In [55]: print_memory_usage_gb(train_df)
+object Mem used: 0.9037 GB
+
+In [56]: train_df.sample(1)
+Out[56]:
+         device_id  site_id  app_id
+8394006  1780272.0   2494.0  6124.0
 ```
-encoder = OrdinalEncoder(
+从输出可以看到，全部训练数据占 0.9G 内存，一共选了 3 个特征，sample 一个数据显示单个样本记录了每个特征的编号。其中 device id 已经到 170 万的编号了，证明用户规模还是蛮大的。
+
+#### 完整数据处理
+模型输入的数据除了 Embedding 的编码信息外，还需要每个特征的维度数量，这里因为 `scipy` 的编码是从 0 开始的，模型输入的特征量是自然计数，所以要在原本的每个特征的 num 量上加一，同时对位置特征我们也统一需要一个占位的归到一类，所以特征量再加一。
+```
+# +1 for 0-index, +1 for OOV
+field_dims = {feat: int(train_df[feat].max()) + 2 for feat in cat_features}
+```
+上面代码就是遍历每个类别特征，产出一个字典，key 是特征名称，value 是编码量（统一+2）
+
+最后我们对测试集中 OOV 这类未见过的特征，设为最大编号（训练集肯定都见过，所以处理 test 集合即可）。
+```
+# OOV 这类未见过的特征，设为最大编号。
+for feat in cat_features:
+    test_df[feat] = test_df[feat].replace(-1, field_dims[feat] - 1)
+```
+
+至此完成的数据预处理逻辑都讲解完了，完整的代码如下：
+```
+import numpy as np
+import pandas as pd
+import torch
+from torch import nn, optim
+import numpy as np
+import pandas as pd
+import torch.nn as nn
+import torch.optim as optim
+from sklearn.preprocessing import OrdinalEncoder
+from sklearn.metrics import roc_auc_score
+from torchviz import make_dot
+
+def preprocess_data_with_ordinal_encoder(train_df, test_df, cat_features):
+    encoder = OrdinalEncoder(
         handle_unknown="use_encoded_value", unknown_value=-1)
-train=encoder.fit_transform(train)
-print_memory_usage_gb(train_df)
+    train_df[cat_features] = encoder.fit_transform(
+        train_df[cat_features].astype(str))
+    test_df[cat_features] = encoder.transform(
+        test_df[cat_features].astype(str))
+    # +1 for 0-index, +1 for OOV
+    field_dims = {feat: int(train_df[feat].max()) + 2 for feat in cat_features}
+    # OOV 这类未见过的特征，设为最大编号。
+    for feat in cat_features:
+        test_df[feat] = test_df[feat].replace(-1, field_dims[feat] - 1)
+    return train_df, test_df, field_dims
+
+def main():
+    # Preprepare Data start
+    dtype_map = {
+        'id': str,
+        'device_id': 'category',
+        'site_id': 'category',
+        'app_id': 'category',
+        'click': 'int8',
+    }
+
+    train = pd.read_csv(
+        "data/train.csv",
+        dtype=dtype_map,
+        usecols=['device_id', 'site_id', 'app_id', 'click']
+    )
+
+    test = pd.read_csv(
+        "data/test.csv",
+        dtype=dtype_map,
+        usecols=['id', 'device_id', 'site_id', 'app_id']
+    )
+
+    cat_features = ['device_id', 'site_id', 'app_id']
+
+    x_train = train[cat_features].copy()
+    x_test = test[cat_features].copy()
+    y_train = train['click'].values
+    x_train, x_test, field_dims = preprocess_data_with_ordinal_encoder(
+        x_train, x_test, cat_features)
+    
+    # Preprepare Data End
+    print("Train sampe:")
+    print(x_train.sample(3))
+    print("Test sample:")
+    print(x_test.sample(3))
+    print("field_dims : ", field_dims)
+    print("Label sample: ")
+    print(y_train[:3])
 ```
-输出
+输出：
 ```
-object Mem used: 1.2049 GB
+Train sample:
+          device_id  site_id  app_id
+11448125  1780272.0    194.0  7884.0
+15377795  1780272.0    582.0  7884.0
+15367897  1780272.0   2494.0  1888.0
+Test sample:
+         device_id  site_id  app_id
+1938449  1780272.0   2741.0  7884.0
+1171808  1780272.0   1753.0  7884.0
+1320230  1780272.0    975.0  7884.0
+field_dims :  {'device_id': 2686409, 'site_id': 4738, 'app_id': 8553}
+Label sample: 
+[0 0 0]
 ```
-1.2G 内存，相比稀疏矩阵的模式还是大一些，但也可以使用。
+可以看到，我们将训练、测试和 label 数据准备好了，device_id 一共 260 万维，site_id 4738 维，app_id 8553 维。
