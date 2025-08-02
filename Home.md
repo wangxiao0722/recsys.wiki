@@ -535,3 +535,456 @@ Label sample:
 可以看到，我们将训练、测试和 label 数据准备好了，device_id 一共 260 万维，site_id 4738 维，app_id 8553 维。
 
 事实上，工业界一般也是这样进行存储特征和查询参数的，一般由各个公司的架构师们实现一个高性能的大规模的参数服务器（Parameter Server），简称为 PS. 如果一个 APP 的用户量是 260 万，那么 UserID 特征就有 260 万维，且会随着用户增长不断增加，有的 APP 甚至有上亿、10亿维度。
+
+# 5. 逻辑回归
+数据处理完成了，从本节开始，我们将开始动手将刚刚的处理好的数据，利用 PyTorch 来构造和训练神经网络模型，并产出最后结果提交到 Kaggle 平台上获得得分。
+
+PyTorch 的基本语法和教程可以参考其它教程，本文不过多阐述。那么模型应该选择什么呢？答案是「逻辑回归」，这个最简单也是最经典的模型甚至是神经网络的基本构造单元（如常见的 DNN 的一个 neuron 如果激活函数使用 sigmoid，其实就是一个简单的逻辑回归逻辑）。它的思想简单、计算快、效果也不错，所以是机器学习里非常经典和常用的入门模型。
+
+那么 PyTorch 如何实现逻辑回归呢？
+## 5.1 最简单的 LR 模型
+我们先手动构造一批假设数据绑住理解，假设我们有 3 个样本， 2 个特征：
+```
+X_train = torch.tensor([[1.0,0.0],
+                        [1.0,1.0],
+                        [0.0,1.0]])
+y_train = torch.tensor([[0.0], [1.0], [1.0]])
+```
+PS：约定俗成的情况下，训练数据称之为 X，label 数据为 y。
+
+那么，我们一共需要 3 个线性参数：`w1` 和 `w2` 以及 `bias`，也就是：
+
+$$ z_n=w_1 \cdot x_{n1} + w_2 \cdot x_{n2} + b $$
+
+然后对`z`进行 sigmoid 变换：
+
+$$ p_n = \sigma(z_n) = \frac{1}{1 + e^{-z_n}} $$
+
+
+得到 0～1 的概率值预测是否会点击，这就是我们要的结果，所以特征 1 的权重 `w1` 和特征 2 的权重 `w2` 和一个全局的权重 `b` 这三个参数就是我们要学习的参数。
+
+
+注意到如果是离散特征，那么每个特征的具体值要么是 0 要么是 1，对于某个特征为 0 的样本来说，这个特征的权重在这个样本下就不需要计算了。
+
+$$
+\begin{cases}
+y_1 = w_1 x_{01} + w_2 x_{02} + b \\
+y_2 = w_1 x_{11} + w_2 x_{12} + b \\
+y_3 = w_1 x_{21} + w_2 x_{22} + b
+\end{cases}
+$$
+
+所以对于第一个样本，前向计算时是 `1 * w01 + b`，第二个样本：`1 * w01 + 1 * w02 + b`。
+
+把 1 去掉，简化为 `w01 +b` 和 `w01 + w02 + b`。
+
+看到没，我们实际上只需要记录 `w01` 和 `w02` 和 `b` 参数即可，那么一个模型的参数量其实就是和特征量有关，如果一个 App 的 user id 有 200 万个，那么光 User Id 一个特征就需要 200 万个参数。
+
+这就用上了我们上一章讲到的 `Embedding Table`。
+
+先不着急，我们先顺着简单的例子，一行一行手写一个 pytorch 实现一下：
+
+可以给 w 初始化成一个 2 行 1 列的 Tensor：
+```
+In [69]: w = torch.randn((2,1), requires_grad = True)
+
+In [70]: b = torch.randn(1, requires_grad = True)
+
+In [71]: w
+Out[71]:
+tensor([[-1.1445],
+        [ 0.0335]], requires_grad=True)
+
+In [72]: b
+Out[72]: tensor([0.0110], requires_grad=True)
+```
+```
+learning_rate = 0.1
+num_epochs = 100
+```
+```
+In [71]: w
+Out[71]:
+tensor([[-1.1445],
+        [ 0.0335]], requires_grad=True)
+
+In [72]: b
+Out[72]: tensor([0.0110], requires_grad=True)
+
+In [73]: learning_rate = 0.1
+    ...: num_epochs = 100
+
+In [74]: logits = X_train @ w + b
+
+In [75]: logits
+Out[75]:
+tensor([[-1.1335],
+        [-1.1001],
+        [ 0.0444]], grad_fn=<AddBackward0>)
+```
+```
+In [77]: probs = torch.sigmoid(logits)
+
+In [78]: probs
+Out[78]:
+tensor([[0.2435],
+        [0.2497],
+        [0.5111]], grad_fn=<SigmoidBackward0>)
+```
+
+这是正向计算，因为有了初始值，所以能前序计算 y，我们给 y 再加一个 loss function：
+```
+import torch.nn.functional as F
+loss = F.binary_cross_entropy(probs, y_train)
+```
+
+定义 loss 函数：
+```
+loss = F.binary_cross_entropy(probs, y_train)
+```
+反向传播，计算梯度：
+```
+loss.backward()
+```
+```
+In [86]: w.grad
+Out[86]:
+tensor([[-0.1689],
+        [-0.4131]])
+
+In [87]: b.grad
+Out[87]: tensor([-0.3319])
+```
+更新参数（梯度下降）:
+```
+In [88]: with torch.no_grad():
+    ...:     w -= learning_rate * w.grad
+    ...:     b -= learning_rate * b.grad
+    ...:
+
+In [89]: w
+Out[89]:
+tensor([[-1.1276],
+        [ 0.0748]], requires_grad=True)
+
+In [90]: b
+Out[90]: tensor([0.0442], requires_grad=True)
+```
+完整代码:
+```
+import torch
+import torch.nn.functional as F  # 包含激活函数和损失函数
+
+# 假设输入特征维度是3，样本数是4
+X_train = torch.tensor([[1.0, 2.0, 3.0],
+                        [4.0, 5.0, 6.0],
+                        [7.0, 8.0, 9.0],
+                        [1.0, 0.0, 1.0]])
+y_train = torch.tensor([[0.0], [1.0], [1.0], [0.0]])
+
+# 初始化权重和偏置，设置 requires_grad=True 以便求梯度
+w = torch.randn((3, 1), requires_grad=True)
+b = torch.randn(1, requires_grad=True)
+
+learning_rate = 0.1
+num_epochs = 100
+
+for epoch in range(num_epochs):
+    # 1. 线性变换
+    logits = X_train @ w + b  # 矩阵乘法 + 偏置
+    
+    # 2. 激活函数 sigmoid
+    probs = torch.sigmoid(logits)
+    
+    # 3. 计算二元交叉熵损失
+    loss = F.binary_cross_entropy(probs, y_train)
+    
+    # 4. 反向传播，计算梯度
+    loss.backward()
+    
+    # 5. 更新参数（梯度下降）
+    with torch.no_grad():
+        w -= learning_rate * w.grad
+        b -= learning_rate * b.grad
+    
+    # 6. 梯度清零，准备下一次迭代
+    w.grad.zero_()
+    b.grad.zero_()
+    
+    if (epoch + 1) % 20 == 0:
+        print(f'Epoch {epoch+1}, Loss: {loss.item():.4f}')
+
+# 训练完成后测试
+with torch.no_grad():
+    test_samples = torch.tensor([[2.0, 3.0, 4.0],
+                                 [0.5, 0.1, 0.2]])
+    logits = test_samples @ w + b
+    probs = torch.sigmoid(logits)
+    predicted_labels = (probs >= 0.5).int()
+    
+    print("预测概率：", probs.squeeze().numpy())
+    print("预测标签：", predicted_labels.squeeze().numpy())
+```
+
+## 5.3 PyTorch nn.Module
+
+刚刚的例子是手动一步一步计算得到的 LR 模型，其实 PyTorch 中的 `torch.nn` 模块及其 `nn.Module` 封装了很多底层细节，极大简化了模型的定义、管理和训练过程。
+
+- `nn.Module` 是所有神经网络模块（层、模型等）的基类。
+- 你定义的神经网络模型通常是继承自 `nn.Module` 的子类。
+- 它封装了参数管理、子模块管理、前向传播接口、模型保存加载等操作。
+- 自动注册模型中的所有参数（`nn.Parameter`），方便统一管理。
+- 通过 `model.parameters()` 可以迭代访问所有参数，方便传给优化器。
+- 自动跟踪子模块中的参数，无需手动管理。
+- 你在模型中定义的子层（如 `nn.Linear`、`nn.Conv2d` 等）自动注册为子模块。
+- 通过 `model.children()` 或 `model.modules()` 可以访问所有子模块。
+- 方便递归地访问和操作整个模型结构。
+- 你只需重写 `forward(self, x)` 方法定义前向传播逻辑。
+- 调用模型实例时（如 `output = model(input)`）会自动调用 `forward`。
+- 这个机制让模型调用像函数一样简单。
+- 提供 `state_dict()` 方法，返回模型所有参数和缓冲区的字典，方便保存和加载模型。
+- 提供 `load_state_dict()` 方法，加载保存的参数。
+- 支持模型切换训练/评估模式（`model.train()` 和 `model.eval()`），影响某些层的行为（如 Dropout、BatchNorm）。
+- 可以调用 `model.to(device)` 一次性将模型所有参数和子模块移动到指定设备（CPU/GPU）。
+- 方便在不同硬件环境下运行。
+
+改写下刚刚的例子：
+
+```
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+# 定义单层神经网络（逻辑回归）
+class LogisticRegressionModel(nn.Module):
+    def __init__(self, input_dim):
+        super(LogisticRegressionModel, self).__init__()
+        # 线性层：input_dim -> 1
+        self.linear = nn.Linear(input_dim, 1)
+    
+    def forward(self, x):
+        # 线性变换 + sigmoid激活函数
+        out = torch.sigmoid(self.linear(x))
+        return out
+
+# 假设输入特征维度是3
+input_dim = 3
+model = LogisticRegressionModel(input_dim)
+
+# 损失函数和优化器
+criterion = nn.BCELoss()  # 二分类交叉熵损失
+optimizer = optim.SGD(model.parameters(), lr=0.1)
+
+# 训练数据示例（4个样本，3个特征）
+# 输入特征
+X_train = torch.tensor([[1.0, 2.0, 3.0],
+                        [4.0, 5.0, 6.0],
+                        [7.0, 8.0, 9.0],
+                        [1.0, 0.0, 1.0]])
+# 标签（0或1）
+y_train = torch.tensor([[0.0], [1.0], [1.0], [0.0]])
+
+# 训练模型
+num_epochs = 100
+for epoch in range(num_epochs):
+    # 前向传播
+    outputs = model(X_train)
+    loss = criterion(outputs, y_train)
+    
+    # 反向传播和优化
+    optimizer.zero_grad()
+    loss.backward()
+    optimizer.step()
+    
+    if (epoch+1) % 20 == 0:
+        print(f'Epoch [{epoch+1}/{num_epochs}], Loss: {loss.item():.4f}')
+
+# 测试模型预测
+with torch.no_grad():
+    test_samples = torch.tensor([[2.0, 3.0, 4.0],
+                                 [0.5, 0.1, 0.2]])
+    predicted_probs = model(test_samples)
+    predicted_labels = (predicted_probs >= 0.5).int()  # 阈值0.5分类
+    
+    print("预测概率：", predicted_probs.squeeze().numpy())
+    print("预测标签：", predicted_labels.squeeze().numpy())
+
+```
+nn.Linear(input_dim, output_dim) 会自动做的事情：
+1. 自动创建参数矩阵：
+  - 权重矩阵 W，形状是 `(output_dim, input_dim)`。
+  - 偏置向量 b，形状是 `(output_dim,)`。
+2. 自动初始化参数：
+  - 权重矩阵 W 默认使用均匀分布或其他合理的初始化方法（PyTorch 内部实现了合适的初始化策略，比如 Kaiming 初始化或者 Xavier 初始化的变种）。
+  - 偏置向量 b 默认初始化为零或者接近零的值。
+3. 将这些参数注册为模型的可训练参数：
+  - 这样在训练时，优化器会自动更新它们。
+```
+import torch.nn as nn
+
+linear = nn.Linear(3, 1)
+
+print("权重矩阵 W：", linear.weight)
+print("偏置向量 b：", linear.bias)
+
+```
+输出：
+```
+权重矩阵 W： Parameter containing:
+tensor([[-0.2648, -0.4440, -0.1580]], requires_grad=True)
+偏置向量 b： Parameter containing:
+tensor([0.2084], requires_grad=True)
+```
+
+完整代码：
+```
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+# 定义单层神经网络（逻辑回归模型）
+class LogisticRegressionModel(nn.Module):
+    def __init__(self, input_dim):
+        super(LogisticRegressionModel, self).__init__()
+        self.linear = nn.Linear(input_dim, 1)
+    
+    def forward(self, x):
+        return torch.sigmoid(self.linear(x))
+
+# 输入特征维度是2
+input_dim = 2
+model = LogisticRegressionModel(input_dim)
+
+criterion = nn.BCELoss()
+optimizer = optim.SGD(model.parameters(), lr=0.1)
+
+# 训练数据：3个样本，每个样本2个特征
+X_train = torch.tensor([[1.0, 2.0],
+                        [2.0, 1.0],
+                        [3.0, 4.0]])
+y_train = torch.tensor([[0.0], [0.0], [1.0]])
+
+num_epochs = 100
+
+for epoch in range(num_epochs):
+    outputs = model(X_train)
+    loss = criterion(outputs, y_train)
+    
+    optimizer.zero_grad()
+    loss.backward()
+    optimizer.step()
+    
+    if (epoch + 1) % 20 == 0:
+        print(f'Epoch [{epoch+1}/{num_epochs}], Loss: {loss.item():.4f}')
+
+# 测试
+with torch.no_grad():
+    test_samples = torch.tensor([[1.5, 2.5],
+                                 [3.0, 3.0]])
+    predicted_probs = model(test_samples)
+    predicted_labels = (predicted_probs >= 0.5).int()
+    
+    print("预测概率：", predicted_probs.squeeze().numpy())
+    print("预测标签：", predicted_labels.squeeze().numpy())
+
+```
+1. optimizer.zero_grad()
+- 作用：清空模型所有参数的梯度（`.grad` 属性）。
+- 原因：PyTorch 中梯度是累加的（每次调用 `loss.backward()`，梯度会累加到已有的梯度上），如果不清零，梯度会不断累积，导致参数更新错误。
+- 总结：每次训练迭代开始前，先把上一轮计算的梯度清零，避免梯度累加。
+2. loss.backward()
+- 作用：执行反向传播，自动计算损失函数 `loss` 关于模型所有可训练参数的梯度。
+- 细节：
+  - PyTorch 会根据计算图，利用链式法则自动计算每个参数的梯度。
+  - 计算结果存储在对应参数的 `.grad` 属性中。
+- 总结：根据当前模型输出和目标值，计算每个参数的梯度，用于后续更新。
+3. optimizer.step()
+- 作用：根据计算得到的梯度，更新模型参数。
+- 细节：
+  - 优化器（如 SGD、Adam）会根据梯度和学习率等超参数，调整参数值。
+  - 这是训练过程中模型“学习”的关键步骤。
+
+## 5.4 逻辑回归完整版
+我们用最简单的方式实现 LR，继承 `nn.Module`，因为我们对稀疏特征做了 Embedding ，为了还原 LR 的基本原理，把 dims 设置为 1， 这样一个稀疏特征就只对应一个实数值，将所有输入直接过一层 sigmoid 就可。
+```
+class EmbeddingLR(nn.Module):
+    def __init__(self, field_dims):
+        """
+        用 Embedding lookup 方式实现逻辑回归，emb_dim 设置为 1
+        """
+        super().__init__()
+        self.embeddings = nn.ModuleDict({
+            field: nn.Embedding(num_embeddings, 1) for field, num_embeddings in field_dims.items()
+        })
+        with torch.no_grad():
+            for _, emb in self.embeddings.items():
+                emb.weight.fill_(1.0)
+        # LR 的输入是特征数量
+        input_dim = 1 * len(field_dims)
+        # print('imput_dim: ', input_dim)
+        self.linear = nn.Linear(input_dim, 1, bias=True)
+        with torch.no_grad():
+            self.linear.weight.fill_(1.0)
+            self.linear.bias.fill_(0.0) # 初始化偏置为0
+        self.linear.weight.requires_grad = False  # 不训练线性层权重
+```
+这里的 embeddings 结构是保存了每个特征的名字和特征的 `Embedding` 类，后面要用到，这里可以自己手动复制 3 行训练数据，然后改一下文件名，用这个超级迷你的数据集打印一下即可看到：
+```
+Train sample:
+   device_id  site_id  app_id
+2        1.0      0.0     1.0
+1        0.0      1.0     2.0
+0        0.0      0.0     0.0
+Test sample:
+   device_id  site_id  app_id
+2        0.0      2.0     2.0
+1        2.0      0.0     3.0
+0        0.0      2.0     2.0
+field_dims :  {'device_id': 3, 'site_id': 3, 'app_id': 4}
+Label sample: 
+[0 0 0]
+Embeddings: 
+ModuleDict(
+  (device_id): Embedding(3, 1)
+  (site_id): Embedding(3, 1)
+  (app_id): Embedding(4, 1)
+)
+```
+既：device_id 词表大小是 3、app_id 4，每个 device_id 映射成一个 1 维向量[1.0]。
+
+举个例子：
+```
+import torch
+import torch.nn as nn
+
+emb = nn.Embedding(3, 1)  # 3个词，1 维向量
+
+# 假设输入索引
+input_indices = torch.tensor([0, 1, 2, 1])
+
+# 通过 embedding 层得到对应的向量
+output = emb(input_indices)
+
+print("输入索引:", input_indices)
+print("embedding 输出:", output)
+print("输出形状:", output.shape)
+
+```
+输出
+```
+输入索引: tensor([0, 1, 2, 1])
+embedding 输出: tensor([[-0.4240],
+        [-0.5140],
+        [ 1.5257],
+        [-0.5140]], grad_fn=<EmbeddingBackward0>)
+输出形状: torch.Size([4, 1])
+```
+注意到 embedding 的参数都是随机初始化的，且正常要被梯度更新和训练的，因为我们把 embedding 的向量的大小固定为了 1 维，所以这完美模拟了上章讲到的逻辑回归。
+
+细心的朋友可能也注意到了我网络里手动设置了 `self.linear.weight.requires_grad = False  # 不训练线性层权重`。
+
+什么是线性层权重呢，就是每个特征的权重，因为我们有 `DeviceId`,`AppID`和`SiteID` 三种特征，线性层还可以学习三个 weight，代表每个特征的重要程度，这里我简化了设置为 False，代表每个特征的重要性是一样的，当然设为 True 的话就会跟着梯度一起学习，大家可以自行对比下多 3 个参数后模型的效果。
+
+
+
+
