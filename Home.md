@@ -726,7 +726,7 @@ with torch.no_grad():
     print("预测标签：", predicted_labels.squeeze().numpy())
 ```
 
-## 5.3 PyTorch nn.Module
+## 5.2 PyTorch nn.Module
 
 刚刚的例子是手动一步一步计算得到的 LR 模型，其实 PyTorch 中的 `torch.nn` 模块及其 `nn.Module` 封装了很多底层细节，极大简化了模型的定义、管理和训练过程。
 
@@ -904,7 +904,7 @@ with torch.no_grad():
   - 优化器（如 SGD、Adam）会根据梯度和学习率等超参数，调整参数值。
   - 这是训练过程中模型“学习”的关键步骤。
 
-## 5.4 逻辑回归完整版
+## 5.3 逻辑回归模型
 我们用最简单的方式实现 LR，继承 `nn.Module`，因为我们对稀疏特征做了 Embedding ，为了还原 LR 的基本原理，把 dims 设置为 1， 这样一个稀疏特征就只对应一个实数值，将所有输入直接过一层 sigmoid 就可。
 ```
 class EmbeddingLR(nn.Module):
@@ -985,6 +985,8 @@ embedding 输出: tensor([[-0.4240],
 
 什么是线性层权重呢，就是每个特征的权重，因为我们有 `DeviceId`,`AppID`和`SiteID` 三种特征，线性层还可以学习三个 weight，代表每个特征的重要程度，这里我简化了设置为 False，代表每个特征的重要性是一样的，当然设为 True 的话就会跟着梯度一起学习，大家可以自行对比下多 3 个参数后模型的效果。
 
+## 5.4 完整代码实现
+```
 
-
+```
 
