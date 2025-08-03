@@ -985,8 +985,610 @@ embedding 输出: tensor([[-0.4240],
 
 什么是线性层权重呢，就是每个特征的权重，因为我们有 `DeviceId`,`AppID`和`SiteID` 三种特征，线性层还可以学习三个 weight，代表每个特征的重要程度，这里我简化了设置为 False，代表每个特征的重要性是一样的，当然设为 True 的话就会跟着梯度一起学习，大家可以自行对比下多 3 个参数后模型的效果。
 
+Pytoch 的 nn module 除了初始化的 init 部分外，还需要定义好前向计算的部分（forward）。
+
+因为我们是用 Embedding Table 方式做的，那么前向部分逻辑上应该怎么做呢？
+
+1. 很自然想到一个样本的三个特征 ID 根据索引位置，拿到对应的 Embedding 表达，这个 Embedding 表达我们只设置了 1 维，所以只有一个参数。
+2. 把三个特征的三个 1 维参数合在一起，累加。
+3. 过 sigmoid 变换。
+
+代码实现如下：
+```python
+def forward(self, x):
+    emb_list = []
+    for field in self.embeddings:
+        print("Self embeddings field: \n")
+        print(self.embeddings[field])
+        print("x[field] : \n")
+        print(x[field])
+        print("type x[field] \n")
+        print(type(x[field]))
+        emb = self.embeddings[field](x[field])  # [batch_size, 1]
+        emb_list.append(emb)
+    x_emb = torch.cat(emb_list, dim=1)  # [batch_size, num_fields]
+    logits = self.linear(x_emb).squeeze(1)
+    prob = torch.sigmoid(logits)
+    return prob
+```
+
+为了方便理解，我们还是有最迷你版的数据（该数据已经上传到 github 上 `data/train_mini.csv`），来打印和展示。
+
+使用前面章节讲过的 `preprocess_data_with_ordinal_encoder` 处理后的数据样式：
+
+```
+def main():
+    # Preprepare Data start
+    dtype_map = {
+        'id': str,
+        'device_id': 'category',
+        'site_id': 'category',
+        'app_id': 'category',
+        'click': 'int8',
+    }
+
+    train = pd.read_csv(
+        "data/train_mini.csv",
+        dtype=dtype_map,
+        usecols=['device_id', 'site_id', 'app_id', 'click']
+    )
+
+    test = pd.read_csv(
+        "data/test_mini.csv",
+        dtype=dtype_map,
+        usecols=['id', 'device_id', 'site_id', 'app_id']
+    )
+
+    cat_features = ['device_id', 'site_id', 'app_id']
+
+    x_train = train[cat_features].copy()
+    x_test = test[cat_features].copy()
+    y_train = train['click'].values
+    x_train, x_test, field_dims = preprocess_data_with_ordinal_encoder(
+        x_train, x_test, cat_features)
+```
+输出
+```
+Train sample:
+   device_id  site_id  app_id
+0        0.0      0.0     0.0
+1        0.0      1.0     2.0
+2        1.0      0.0     1.0
+Test sample:
+   device_id  site_id  app_id
+1        2.0      0.0     3.0
+0        0.0      2.0     2.0
+2        0.0      2.0     2.0
+field_dims :  {'device_id': 3, 'site_id': 3, 'app_id': 4}
+Label sample: 
+[0 0 0]
+```
+然后我们写一个函数，`embedding_lr_train_predict`，输入是 x_train,x_test,y_train，filed_dims 这些信息，来完善和理解完整的训练过程。
+
+首先需要进行设备选择和初始化，因为笔者的电脑是 mac 芯片的显卡不支持 cuda，所以实际上是用 cpu 计算了。
+- 根据CUDA可用性选择计算设备（优先使用GPU）
+- 初始化`EmbeddingLR`模型（需自定义实现，用于嵌入逻辑回归）
+- 使用Adam优化器（学习率由参数指定）
+- 定义二元交叉熵损失函数（BCELoss）
+```
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+model = EmbeddingLR(field_dims).to(device)
+optimizer = optim.Adam(model.parameters(), lr=lr)
+criterion = nn.BCELoss()
+```
+因为我们转换完的训练数据是 Pandas 的 DataFrame 格式，需要转换成 PyTorch 的 Tensor 格式才能给模型训练，同时还要把数据移动到训练设备上（cpu）。
+- 将标签转换为FloatTensor并移动到指定设备
+- 将训练集和测试集的每个字段转换为LongTensor（适用于嵌入层输入）
+- 获取训练样本数量
+```
+y_train_tensor = torch.FloatTensor(y_train).to(device)
+train_tensor = {field: torch.LongTensor(x_train[field].values).to(device) for field in field_dims}
+test_tensor = {field: torch.LongTensor(x_test[field].values).to(device) for field in field_dims}
+n_samples = len(x_train)
+```
+可以手动打印下几个数据看看格式：
+```
+y_train tensor: tensor([0., 0., 0.])
+train tensor: {'device_id': tensor([0, 0, 1]), 'site_id': tensor([0, 1, 0]), 'app_id': tensor([0, 2, 1])}
+```
+可以看到，train tensor 是一个 tensor ，但注意实际是 Embedding 的表达的位置编号，一共三个样本，第一个、第二个样本的 device id 是编号 0，第三个样本的编号是 1。
+
+我们 mini 数据的格式是这样：
+```
+click,site_id,app_id,device_id
+0,85f751fd,d36838b1,a99f214a
+0,e151e245,ecad2386,a99f214a
+0,85f751fd,e2fcccd2,b983ca04
+```
+第一个和第二个样本的 device id 都是 a99f214a，第三个样本的 device id 是 b983ca04 这样。
+
+test tensor 格式一样。
+
+然后我们构造训练的部分：
+- 外层循环控制训练轮次
+- 内层循环实现随机打乱的批量训练：
+  - 生成随机索引排列
+  - 按批次切分数据
+  - 前向传播计算输出
+  - 计算损失并反向传播
+  - 更新模型参数
+- 每轮结束后打印训练损失
+```
+print("Starting training...")
+for epoch in range(epochs):
+    permutation = torch.randperm(n_samples)
+    for i in range(0, n_samples, batch_size):
+        indices = permutation[i:i+batch_size]
+        batch_x = {field: val[indices]
+                   for field, val in train_tensor.items()}
+        batch_y = y_train_tensor[indices]
+        optimizer.zero_grad()
+        outputs = model(batch_x)
+        loss = criterion(outputs, batch_y)
+        loss.backward()
+        optimizer.step()
+    model.train()
+```
+`torch.randperm(n_samples)` 是 PyTorch 中的一个函数，作用是生成一个长度为 `n_samples` 的随机排列的整数序列。
+
+在训练神经网络时，为了避免模型过拟合于数据的顺序，通常会在每个 epoch 开始前打乱数据的索引，这样分割出来的 mini batch 数据也是每轮随机的。
+
+batch_x 是每轮下每个 mini batch 的训练数据。
+
+我们来看一下 batch_x 的数据格式：
+```
+{'device_id': tensor([0, 1, 0]), 'site_id': tensor([1, 0, 0]), 'app_id': tensor([2, 1, 0])}
+```
+然后我们看到把 batch_x 可以给到 model：
+```
+outputs = model(batch_x)
+```
+这一步实际上就是调用了 Model 里的 forward 函数。
+
+在 PyTorch 中，当你给一个 `nn.Module`（比如你的模型）传入一个 batch 的输入时，PyTorch 会自动调用你在模型里重写的 `forward` 方法。这个过程是自动发生的，不需要你手动去调用 `forward`。
+
+我们再回顾一下 forward 的代码：
+```
+def forward(self, x):
+    emb_list = []
+    for field in self.embeddings:
+        emb = self.embeddings[field](x[field])  # [batch_size, 1]
+        emb_list.append(emb)
+    x_emb = torch.cat(emb_list, dim=1)  # [batch_size, num_fields]
+    logits = self.linear(x_emb).squeeze(1)
+    prob = torch.sigmoid(logits)
+    return prob
+```
+去掉了 print 的逻辑后，我们来解释下。
+
+首先，field = 特征，也就是三个， device_id / site_id / app_id
+
+`x[field]` 是渠道对应的 tensor 格式的编号。
+
+self.embeddings 是记录的每个 ID 的编号 -> Embedding 的字典，因为每个 ID 下我们初始的 Embedding 长度为 1，所以在这个例子里代表每个 ID 学习到的唯一参数。
+```
+emb_list = []
+for field in self.embeddings:
+    emb = self.embeddings[field](x[field])  # [batch_size, 1]
+    emb_list.append(emb)
+```
+这一段代码就是根据 ID 信息去字典里拿到每个批次的样本下每个 ID 的参数信息并合并。
+
+打印一下 emb_list：
+```
+[tensor([[0.9900],
+        [1.0000],
+        [0.9900]], grad_fn=<EmbeddingBackward0>),
+tensor([[1.0000],
+        [0.9900],
+        [1.0000]], grad_fn=<EmbeddingBackward0>),
+tensor([[0.9900],
+        [1.0000],
+        [0.9900]], grad_fn=<EmbeddingBackward0>)]
+```
+三个样本，三个 tensor，每个 tensor shape 是 1 * 3，也就是 3 个特征的 Embedding，长度都是 1 维。
+
+然后通过
+```
+torch.cat(emb_list, dim=1)
+```
+将三个样本按列维度进行拼接，拼接后数据为：
+```
+tensor([[0.9900, 1.0000, 0.9900],
+        [1.0000, 0.9900, 1.0000],
+        [0.9900, 1.0000, 0.9900]], grad_fn=<CatBackward0>)
+```
+然后调用 linear 内置函数，算出 logits，其实就是加和：`logits = self.linear(x_emb)`
+
+结果为：
+```
+tensor([[0.9900, 1.0000, 0.9900],
+        [1.0000, 0.9900, 1.0000],
+        [0.9900, 1.0000, 0.9900]], grad_fn=<CatBackward0>)
+logits tensor([[2.9700],
+        [2.9800],
+        [2.9700]], grad_fn=<AddmmBackward0>)
+```
+然后 `.squeeze(1)` 表示只尝试去掉第1个维度（dim=1）上长度为1的维度。得到三个 sum 的实数值。
+
+最后调用 torch.sigmoid(logits) 对三个结果进行 sigmoid 变换。
+
+这里注意下：
+```
+logits = self.linear(x_emb).squeeze(1)
+```
+当调用 `self.linear(x_emb)` 时，PyTorch 会自动做如下运算：
+```
+output = x_emb @ weight.T + bias
+```
+也就是说，bias 会自动加到输出上，不需要手动加。
+
+最终完整的模型代码如下：
+```python
+class EmbeddingLR(nn.Module):
+    def __init__(self, field_dims):
+        """
+        用 Embedding lookup 方式实现逻辑回归，emb_dim 设置为 1
+        """
+        super().__init__()
+        self.embeddings = nn.ModuleDict({
+            field: nn.Embedding(num_embeddings, 1) for field, num_embeddings in field_dims.items()
+        })
+        with torch.no_grad():
+            for _, emb in self.embeddings.items():
+                emb.weight.fill_(1.0)
+        # LR 的输入是特征数量
+        input_dim = 1 * len(field_dims)
+        self.linear = nn.Linear(input_dim, 1, bias=True)
+        with torch.no_grad():
+            self.linear.weight.fill_(1.0)
+            self.linear.bias.fill_(0.0)  # 初始化偏置为0
+        self.linear.weight.requires_grad = False  # 不训练线性层权重
+    
+    
+    def forward(self, x):
+        emb_list = []
+        for field in self.embeddings:
+            emb = self.embeddings[field](x[field])  # [batch_size, 1]
+            emb_list.append(emb)
+        x_emb = torch.cat(emb_list, dim=1)  # [batch_size, num_fields]
+        logits = self.linear(x_emb).squeeze(1)
+        prob = torch.sigmoid(logits)
+        return prob
+```
+
+后面的步骤就简单了，调用前向推理拿到概率后，就可以衡量具体的损失，然后更新梯度，不停循环重复一定轮次后结束训练：
+```
+outputs = model(batch_x)
+loss = criterion(outputs, batch_y)
+loss.backward()
+optimizer.step()
+```
+完整代码如下：
+```
+def embedding_lr_train_predict(
+    x_train: pd.DataFrame, y_train: np.ndarray, x_test: pd.DataFrame, field_dims,
+    emb_dim=1, epochs=1, batch_size=64, lr=0.001
+) -> np.ndarray:
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    model = EmbeddingLR(field_dims).to(device)
+    optimizer = optim.Adam(model.parameters(), lr=lr)
+    criterion = nn.BCELoss()
+    y_train_tensor = torch.FloatTensor(y_train).to(device)
+    train_tensor = {field: torch.LongTensor(
+        x_train[field].values).to(device) for field in field_dims}
+    test_tensor = {field: torch.LongTensor(
+        x_test[field].values).to(device) for field in field_dims}
+    n_samples = len(x_train)
+    for epoch in range(epochs):
+        permutation = torch.randperm(n_samples)
+        for i in range(0, n_samples, batch_size):
+            indices = permutation[i:i+batch_size]
+            batch_x = {field: val[indices]
+                       for field, val in train_tensor.items()}
+            batch_y = y_train_tensor[indices]
+            optimizer.zero_grad()
+            outputs = model(batch_x)
+            loss = criterion(outputs, batch_y)
+            loss.backward()
+            optimizer.step()
+        model.train()
+        print(f"Epoch {epoch+1}/{epochs}, Loss: {loss.item():.6f}")
+    
+    print("Predicting on test data...")
+    print_model_params_torch(model)
+    with torch.no_grad():
+        pred = model(test_tensor).cpu().numpy().flatten()
+        print("Prediction completed.")
+    return pred
+```
+训练完成后，调用 model，把测试数据传进去，预估的结果展开，这样就写完了所有训练和预测的逻辑。
+
+我们看一下用 mini 版数据完整的输出。
+```
+Train sample:
+   device_id  site_id  app_id
+2        1.0      0.0     1.0
+0        0.0      0.0     0.0
+1        0.0      1.0     2.0
+Test sample:
+   device_id  site_id  app_id
+2        0.0      2.0     2.0
+1        2.0      0.0     3.0
+0        0.0      2.0     2.0
+field_dims :  {'device_id': 3, 'site_id': 3, 'app_id': 4}
+Label sample: 
+[0 0 0]
+Epoch 1/10, Loss: 3.048588
+Epoch 2/10, Loss: 3.044778
+Epoch 3/10, Loss: 3.040968
+Epoch 4/10, Loss: 3.037160
+Epoch 5/10, Loss: 3.033353
+Epoch 6/10, Loss: 3.029545
+Epoch 7/10, Loss: 3.025738
+Epoch 8/10, Loss: 3.021935
+Epoch 9/10, Loss: 3.018130
+Epoch 10/10, Loss: 3.014328
+Predicting on test data...
+Model params: 
+embeddings.device_id.weight shape: (3, 1)
+[[0.99000067]
+ [0.99000067]
+ [1.        ]]
+embeddings.site_id.weight shape: (3, 1)
+[[0.99000067]
+ [0.99000067]
+ [1.        ]]
+embeddings.app_id.weight shape: (4, 1)
+[[0.99000067]
+ [0.99000067]
+ [0.99000067]
+ [1.        ]]
+linear.weight shape: (1, 3)
+[[1. 1. 1.]]
+linear.bias shape: (1,)
+[-0.00999938]
+Prediction completed.
+predictions: 
+
+[0.9512004  0.95166236 0.9512004 ]
+```
+当然，mini 版本数据是为了能够理解数据的格式，快速跑通程序，用同样的代码跑完整数据，其结果和 loss 才会有效。
+
+最后我们把结果存储到 `csv` 文件中。
+```
+test['click'] = predictions
+test[['id', 'click']].to_csv('data/result.csv', index=False)
+print("Results saved to result.csv")
+```
+
+
+
+
 ## 5.4 完整代码实现
+完整的优化过的可执行代码如下：
 ```
+import numpy as np
+import pandas as pd
+import torch
+from torch import nn, optim
+from sklearn.preprocessing import OrdinalEncoder
 
+def print_model_params_torch(model):
+    """Print weights and biases of each layer in the PyTorch model."""
+    print("Model parameters: ")
+    for name, param in model.named_parameters():
+        print(f"{name} shape: {tuple(param.shape)}")
+        print(param.data.cpu().numpy())
+
+class EmbeddingLR(nn.Module):
+    def __init__(self, field_dims):
+        """
+        Logistic Regression implemented with Embedding lookups.
+        Each categorical field uses an embedding of dimension 1.
+        """
+        super().__init__()
+        self.embeddings = nn.ModuleDict({
+            field: nn.Embedding(num_embeddings, 1) for field, num_embeddings in field_dims.items()
+        })
+        # Initialize all embedding weights to 1.0
+        with torch.no_grad():
+            for _, emb in self.embeddings.items():
+                emb.weight.fill_(1.0)
+        # Input dimension for LR is the number of features
+        input_dim = len(field_dims)
+        self.linear = nn.Linear(input_dim, 1, bias=True)
+        # Initialize linear layer weights and bias
+        with torch.no_grad():
+            self.linear.weight.fill_(1.0)
+            self.linear.bias.fill_(0.0)  # Initialize bias to 0
+        self.linear.weight.requires_grad = False  # Do not train linear layer weights
+
+    def forward(self, x):
+        emb_list = []
+        for field in self.embeddings:
+            emb = self.embeddings[field](x[field])  # [batch_size, 1]
+            emb_list.append(emb)
+        x_emb = torch.cat(emb_list, dim=1)  # [batch_size, num_fields]
+        logits = self.linear(x_emb).squeeze(1)
+        prob = torch.sigmoid(logits)
+        return prob
+
+def preprocess_data_with_ordinal_encoder(train_df, test_df, cat_features):
+    """
+    Encode categorical features using OrdinalEncoder.
+    Unknown categories in test set are assigned to a special OOV index.
+    field_dims: dict mapping feature name to number of unique values (+1 for OOV).
+    """
+    encoder = OrdinalEncoder(
+        handle_unknown="use_encoded_value", unknown_value=-1)
+    train_df[cat_features] = encoder.fit_transform(
+        train_df[cat_features].astype(str))
+    test_df[cat_features] = encoder.transform(
+        test_df[cat_features].astype(str))
+    # +1 for 0-indexing, +1 for OOV
+    field_dims = {feat: int(train_df[feat].max()) + 2 for feat in cat_features}
+    # Replace unknown values in test set with OOV index
+    for feat in cat_features:
+        test_df[feat] = test_df[feat].replace(-1, field_dims[feat] - 1)
+    return train_df, test_df, field_dims
+
+def embedding_lr_train_predict(
+    x_train: pd.DataFrame, y_train: np.ndarray, x_test: pd.DataFrame, field_dims,
+    emb_dim=1, epochs=1, batch_size=64, lr=0.001
+) -> np.ndarray:
+    """
+    Train EmbeddingLR model and predict on test data.
+    """
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    model = EmbeddingLR(field_dims).to(device)
+    optimizer = optim.Adam(model.parameters(), lr=lr)
+    criterion = nn.BCELoss()
+    y_train_tensor = torch.FloatTensor(y_train).to(device)
+    train_tensor = {field: torch.LongTensor(
+        x_train[field].values).to(device) for field in field_dims}
+    test_tensor = {field: torch.LongTensor(
+        x_test[field].values).to(device) for field in field_dims}
+    n_samples = len(x_train)
+    for epoch in range(epochs):
+        permutation = torch.randperm(n_samples)
+        for i in range(0, n_samples, batch_size):
+            indices = permutation[i:i+batch_size]
+            batch_x = {field: val[indices]
+                       for field, val in train_tensor.items()}
+            batch_y = y_train_tensor[indices]
+            optimizer.zero_grad()
+            outputs = model(batch_x)
+            loss = criterion(outputs, batch_y)
+            loss.backward()
+            optimizer.step()
+        model.train()
+        print(f"Epoch {epoch+1}/{epochs}, Loss: {loss.item():.6f}")
+
+    print("Predicting on test data...")
+    print_model_params_torch(model)
+    with torch.no_grad():
+        pred = model(test_tensor).cpu().numpy().flatten()
+        print("Prediction completed.")
+    return pred
+
+def main():
+    # Data preparation
+    dtype_map = {
+        'id': str,
+        'device_id': 'category',
+        'site_id': 'category',
+        'app_id': 'category',
+        'click': 'int8',
+    }
+
+    train = pd.read_csv(
+        "data/train_mini.csv",
+        dtype=dtype_map,
+        usecols=['device_id', 'site_id', 'app_id', 'click']
+    )
+
+    test = pd.read_csv(
+        "data/test_mini.csv",
+        dtype=dtype_map,
+        usecols=['id', 'device_id', 'site_id', 'app_id']
+    )
+
+    cat_features = ['device_id', 'site_id', 'app_id']
+
+    x_train = train[cat_features].copy()
+    x_test = test[cat_features].copy()
+    y_train = train['click'].values
+    x_train, x_test, field_dims = preprocess_data_with_ordinal_encoder(
+        x_train, x_test, cat_features)
+
+    print("Train sample:")
+    print(x_train.sample(3))
+    print("Test sample:")
+    print(x_test.sample(3))
+    print("field_dims : ", field_dims)
+    print("Label sample: ")
+    print(y_train[:3])
+
+    predictions = embedding_lr_train_predict(
+        x_train, y_train, x_test, field_dims,
+        emb_dim=1, epochs=10, batch_size=1024, lr=0.001
+    )
+    print('predictions: \n')
+    print(predictions)
+    test['click'] = predictions
+    test[['id', 'click']].to_csv('data/result.csv', index=False)
+    print("Results saved to result.csv")
+
+if __name__ == "__main__":
+    main()
 ```
+把训练和测试文件名从 `train_mini.csv test_mini.csv` 改成 `trian.csv test.csv`，用完整的 Kaggle 数据集输出：
+```
+Train sample:
+          device_id  site_id  app_id
+1154616   2049923.0   2474.0  7884.0
+31887264  1780272.0   1748.0  7884.0
+11387540  1780272.0   1461.0  7884.0
+Test sample:
+         device_id  site_id  app_id
+549663   2686408.0   2494.0    35.0
+1057028  1780272.0    527.0  7884.0
+3388318  1780272.0   2494.0  5187.0
+field_dims :  {'device_id': 2686409, 'site_id': 4738, 'app_id': 8553}
+Label sample: 
+[0 0 0]
+Epoch 1/10, Loss: 0.361843
+Epoch 2/10, Loss: 0.418580
+Epoch 3/10, Loss: 0.378626
+Epoch 4/10, Loss: 0.366787
+Epoch 5/10, Loss: 0.446000
+Epoch 6/10, Loss: 0.382821
+Epoch 7/10, Loss: 0.366201
+Epoch 8/10, Loss: 0.347198
+Epoch 9/10, Loss: 0.398940
+Epoch 10/10, Loss: 0.399977
+Predicting on test data...
+Model parameters: 
+embeddings.device_id.weight shape: (2686409, 1)
+[[ 0.6827021 ]
+ [ 0.6829472 ]
+ [ 0.6828397 ]
+ ...
+ [-0.20825121]
+ [ 0.68316865]
+ [ 1.        ]]
+embeddings.site_id.weight shape: (4738, 1)
+[[ 1.6128718]
+ [-1.978688 ]
+ [-2.286401 ]
+ ...
+ [-2.2061126]
+ [-1.9214967]
+ [ 1.       ]]
+embeddings.app_id.weight shape: (8553, 1)
+[[-5.7423744]
+ [ 0.3658319]
+ [-2.3825526]
+ ...
+ [ 1.3174111]
+ [-2.7539606]
+ [ 1.       ]]
+linear.weight shape: (1, 3)
+[[1. 1. 1.]]
+linear.bias shape: (1,)
+[-1.0978541]
+Prediction completed.
+predictions: 
 
+[0.12834524 0.2012678  0.2012678  ... 0.46294737 0.01973939 0.53890914]
+Results saved to result.csv
+```
+大概训练了半小时的时间（CPU：M2Pro，内存占用不到 3G）。
+
+文件写入到了 `data/result.csv` 文件中，大小为 143MB。
+
+提交到 kaggle 评分看看：
+<img width="1262" height="146" alt="截屏2025-08-03 12 53 00" src="https://github.com/user-attachments/assets/aa9a0662-9fee-49d3-b817-c1415b026c43" />
+
+Loss 得分是 0.47，也不错了，这是只用了 3 个特征的逻辑回归拿到的结果，大家可以尝试下训练线性层的 3 个参数后会有多少提升，以及增加更多的特征。
